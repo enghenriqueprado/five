@@ -1,0 +1,2037 @@
+{
+  "info": {
+    "_postman_id": "0bc17218-fd3c-4750-807e-926f17f35019",
+    "name": "five \u2014 order integrity service",
+    "description": "Walks through the kiosk/Kitchry order integrity case end to end.\n\n## Before you start\n\nSelect the **five \u2014 local** environment (or duplicate it and point baseUrl at your Cloud Run URL).\n\nTwo server configurations are used, and each folder says which one it needs:\n\n**Fixed** \u2014 folders 1 to 7:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```\n\n**As-is** \u2014 folders 8 and 9:\n\n```\nSTORE=memory LEGACY_FLOW=true TEST_DELAY_SCALE=0.01 \\\n  uvicorn app.main:app --port 8080\n```\n\nTEST_DELAY_SCALE=0.01 scales every simulated duration \u2014 the fake POS's delays, the POS retry backoff and the 30 minute matching window \u2014 so folder 4 does not take 35 real minutes.\n\n## How to run it\n\nUse the **Collection Runner**, one folder at a time, with a delay of about 500 ms. Several requests re-run themselves to poll, and that only works in the Runner.\n\nRequests are chained: order_id, display_id and total_minor are captured into the environment as you go, so nothing has to be copied by hand.\n\nWatch the service's stdout alongside the runs. The structured log is where LATE_POS_ACCEPT, WEBHOOK_DEDUPED, POS_WEBHOOK_UNMATCHED and ILLEGAL_TRANSITION show up, and it is written to match the production log the case is drawn from.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Happy path",
+      "description": "The corrected flow with a POS that behaves: authorise, send, accept, capture.\n\nNote what POST /payments does *not* return: no collection number and no confirmation. The kiosk only learns the order is real when the POS says so.\n\nRun the service with every proposed change on:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Create order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "Creates the kiosk_order row and prices the lines from the hardcoded SKU catalogue. Captures order_id, display_id and total_minor into the environment for everything that follows.\n\nLog: ORDER_CREATED (order-service).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Authorise and send to the POS",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "Authorises the card (money held, nothing taken) and forwards the order to Kitchry.\n\ntest_behaviour 'accept_fast' makes the fake POS send order.accepted about 2 seconds later.\n\nReturns 202 SENT_TO_POS with a poll hint. This is the whole fix in one response: payment success is no longer the thing that confirms the order.\n\nLogs: PAYMENT_INTENT_CREATED, PAYMENT_AUTHORISED, POS_ORDER_SEND_START (attempt=1), POS_ORDER_SENT.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"accept_fast\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "",
+                  "pm.test('202 Accepted, not 200 SUCCEEDED', () => pm.response.to.have.status(202));",
+                  "pm.test('order is with the POS, not confirmed', () =>",
+                  "    pm.expect(body.status).to.eql('SENT_TO_POS'));",
+                  "pm.test('money is held, not taken', () =>",
+                  "    pm.expect(body.payment_state).to.eql('AUTHORISED'));",
+                  "pm.test('no collection number yet \u2014 nothing is confirmed', () =>",
+                  "    pm.expect(body.collection_number).to.be.undefined);",
+                  "pm.test('the kiosk is told to poll', () =>",
+                  "    pm.expect(body.poll_after_ms).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Poll until ACCEPTED",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "What the kiosk polls while it waits. Re-runs itself until the order is terminal.\n\nOnce ACCEPTED it carries the collection number, and only then is the payment captured.\n\nLogs: POS_WEBHOOK_RECEIVED (sig=valid), POS_WEBHOOK_HANDLED, ORDER_ACCEPTED with elapsed_from_send_ms, PAYMENT_CAPTURED, ORDER_CONFIRMED_TO_KIOSK."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "da3570df-85cd-4372-987e-9c306c9621a3",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
+                  "",
+                  "if (!body.terminal && attempts < 60) {",
+                  "    pm.environment.set('pollAttempts', attempts + 1);",
+                  "    postman.setNextRequest(pm.info.requestName);   // poll again",
+                  "} else {",
+                  "    pm.environment.unset('pollAttempts');",
+                  "    pm.test('reached a terminal state', () => pm.expect(body.terminal).to.be.true);",
+                  "    pm.test('POS accepted', () => pm.expect(body.status).to.eql('ACCEPTED'));",
+                  "    pm.test('captured only after acceptance', () =>",
+                  "        pm.expect(body.payment_state).to.eql('CAPTURED'));",
+                  "    pm.test('collection number issued', () =>",
+                  "        pm.expect(body.collection_number).to.not.be.null);",
+                  "    pm.test('accepted_at recorded', () =>",
+                  "        pm.expect(body.accepted_at).to.not.be.null);",
+                  "    pm.environment.set('collectionNumber', body.collection_number);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2. Silent POS (ORD-8842)",
+      "description": "The incident, reproduced against the fixed service.\n\ntest_behaviour 'silent' makes Kitchry return 202 queued and then nothing, ever \u2014 exactly what happened to ORD-8842. In the old system the customer was charged GBP 24.60 and the order sat on status NEW for days.\n\nHere: the money is only held, the deadline passes, the sweeper checks Kitchry once, expires the order and voids the hold. The customer is not charged.\n\nRun the service with every proposed change on:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Create order (GBP 24.60, the ORD-8842 cart)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "Avocado toast x2, flat white x2, espresso \u2014 2460 minor units, the value of the order in the incident.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Authorise and send to a POS that will go silent",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "Same call as the happy path, but Kitchry will never answer.\n\nStill 202 SENT_TO_POS and still only an authorisation, because the service cannot yet tell this apart from a slow kitchen.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"silent\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "",
+                  "pm.test('202 Accepted, not 200 SUCCEEDED', () => pm.response.to.have.status(202));",
+                  "pm.test('order is with the POS, not confirmed', () =>",
+                  "    pm.expect(body.status).to.eql('SENT_TO_POS'));",
+                  "pm.test('money is held, not taken', () =>",
+                  "    pm.expect(body.payment_state).to.eql('AUTHORISED'));",
+                  "pm.test('no collection number yet \u2014 nothing is confirmed', () =>",
+                  "    pm.expect(body.collection_number).to.be.undefined);",
+                  "pm.test('the kiosk is told to poll', () =>",
+                  "    pm.expect(body.poll_after_ms).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Check it is waiting, not confirmed",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "SENT_TO_POS with a deadline set, and the payment still only AUTHORISED.\n\nThis is the state the original schema could not express: kiosk_order.status only took NEW, so 'paid but not accepted' looked identical to a brand new order."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "d96a8353-7851-4687-8623-ac6fb87a56df",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('waiting on the POS', () =>",
+                  "    pm.expect(body.status).to.eql('SENT_TO_POS'));",
+                  "pm.test('nothing captured', () =>",
+                  "    pm.expect(body.payment_state).to.eql('AUTHORISED'));",
+                  "pm.test('a deadline exists', () =>",
+                  "    pm.expect(body.deadline_at).to.not.be.null);",
+                  "pm.test('sent_to_pos_at is recorded separately from created_at', () =>",
+                  "    pm.expect(body.sent_to_pos_at).to.not.be.null);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Sweep until the deadline passes",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Internal-Secret",
+                "value": "{{internalSecret}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/internal/sweep",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "internal",
+                "sweep"
+              ]
+            },
+            "description": "Runs the sweeper. In production this is called every minute by Cloud Scheduler.\n\nWith POS_STATUS_LOOKUP on it asks Kitchry for the order's status once before expiring anything \u2014 that single call is what separates 'Kitchry never accepted' from 'Kitchry accepted and the webhook was lost'.\n\nThis request re-runs itself until the deadline has passed, so it needs the Collection Runner with a delay of about 500 ms.\n\nLog: SWEEP_RUN, ORDER_EXPIRED_NO_RESPONSE (WARNING)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "2198d806-47cf-42be-a33e-9f0cb409b031",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const attempts = Number(pm.environment.get('sweepAttempts') || 0);",
+                  "",
+                  "// The deadline has not passed yet on the first few runs; keep sweeping.",
+                  "if (body.expired === 0 && attempts < 120) {",
+                  "    pm.environment.set('sweepAttempts', attempts + 1);",
+                  "    postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.environment.unset('sweepAttempts');",
+                  "    pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "    pm.test('one order expired', () => pm.expect(body.expired).to.eql(1));",
+                  "    pm.test('Kitchry was asked before voiding', () =>",
+                  "        pm.expect(body.details[0].pos_status).to.be.oneOf(['queued', 'unknown']));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Confirm EXPIRED_NO_RESPONSE and the void",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "The outcome the old system never produced: a terminal order, a reason, and a released authorisation. Nothing left the customer's account, and no refund was needed because nothing was captured.\n\nLog: PAYMENT_VOIDED."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "8057d93d-8ba6-434c-9a4b-fa044d6215d0",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('terminal', () => pm.expect(body.terminal).to.be.true);",
+                  "pm.test('expired with no POS response', () =>",
+                  "    pm.expect(body.status).to.eql('EXPIRED_NO_RESPONSE'));",
+                  "pm.test('reason is surfaced', () =>",
+                  "    pm.expect(body.reason).to.eql('NO_POS_RESPONSE_BEFORE_DEADLINE'));",
+                  "pm.test('the customer was not charged', () =>",
+                  "    pm.expect(body.payment_state).to.eql('VOIDED'));",
+                  "pm.test('no refund was needed', () =>",
+                  "    pm.expect(body.refunds).to.eql(0));",
+                  "pm.test('no collection number', () =>",
+                  "    pm.expect(body.collection_number).to.be.null);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3. Rejection",
+      "description": "Kitchry rejects the order because an item is unavailable.\n\nThe authorisation is voided rather than refunded, because nothing was ever captured \u2014 the customer never sees a charge appear and disappear, and no row is written to `refund`. The reason reaches the kiosk.\n\nRun the service with every proposed change on:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Create order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "A normal order that the kitchen is going to turn down.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Authorise and send to a POS that will reject",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "test_behaviour 'reject' makes the fake POS send order.rejected about 3 seconds later with reason ITEM_UNAVAILABLE.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"reject\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "",
+                  "pm.test('202 Accepted, not 200 SUCCEEDED', () => pm.response.to.have.status(202));",
+                  "pm.test('order is with the POS, not confirmed', () =>",
+                  "    pm.expect(body.status).to.eql('SENT_TO_POS'));",
+                  "pm.test('money is held, not taken', () =>",
+                  "    pm.expect(body.payment_state).to.eql('AUTHORISED'));",
+                  "pm.test('no collection number yet \u2014 nothing is confirmed', () =>",
+                  "    pm.expect(body.collection_number).to.be.undefined);",
+                  "pm.test('the kiosk is told to poll', () =>",
+                  "    pm.expect(body.poll_after_ms).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Poll until REJECTED",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "Terminal, with the vendor's reason surfaced to the kiosk and the hold released.\n\nCompare with folder 8, where the same rejection has to be refunded because legacy already took the money.\n\nLogs: ORDER_REJECTED, PAYMENT_VOIDED."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "d381f0b5-10d3-4695-b915-b8fe95b9cec0",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
+                  "",
+                  "if (!body.terminal && attempts < 60) {",
+                  "    pm.environment.set('pollAttempts', attempts + 1);",
+                  "    postman.setNextRequest(pm.info.requestName);   // poll again",
+                  "} else {",
+                  "    pm.environment.unset('pollAttempts');",
+                  "    pm.test('reached a terminal state', () => pm.expect(body.terminal).to.be.true);",
+                  "    pm.test('POS rejected', () => pm.expect(body.status).to.eql('REJECTED'));",
+                  "    pm.test('reason surfaced', () =>",
+                  "        pm.expect(body.reason).to.eql('ITEM_UNAVAILABLE'));",
+                  "    pm.test('authorisation voided, not refunded', () =>",
+                  "        pm.expect(body.payment_state).to.eql('VOIDED'));",
+                  "    pm.test('no refund row', () => pm.expect(body.refunds).to.eql(0));",
+                  "    pm.test('no collection number', () =>",
+                  "        pm.expect(body.collection_number).to.be.null);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "4. Late acceptance",
+      "description": "The acceptance that arrives after the deadline \u2014 the same shape as the 34-minute webhook the old system binned, except here it is matched and recorded.\n\ntest_behaviour 'accept_late' accepts at ~35 minutes of simulated time, which at TEST_DELAY_SCALE=0.01 is about 21 real seconds against a 10 second deadline.\n\nWhat should happen: the sweeper expires and voids the order, then the acceptance arrives, is matched (MATCH_WITHOUT_WINDOW, so no time window), is found to be for a terminal order, and changes nothing. It is logged as LATE_POS_ACCEPT at WARNING \u2014 the signal that the deadline is set too short. Nothing is re-captured.\n\nRun the service with every proposed change on:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Create order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "An ordinary order whose POS will take far too long.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Authorise and send to a very slow POS",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "test_behaviour 'accept_late': the acceptance is coming, but long after any sane deadline.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"accept_late\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "",
+                  "pm.test('202 Accepted, not 200 SUCCEEDED', () => pm.response.to.have.status(202));",
+                  "pm.test('order is with the POS, not confirmed', () =>",
+                  "    pm.expect(body.status).to.eql('SENT_TO_POS'));",
+                  "pm.test('money is held, not taken', () =>",
+                  "    pm.expect(body.payment_state).to.eql('AUTHORISED'));",
+                  "pm.test('no collection number yet \u2014 nothing is confirmed', () =>",
+                  "    pm.expect(body.collection_number).to.be.undefined);",
+                  "pm.test('the kiosk is told to poll', () =>",
+                  "    pm.expect(body.poll_after_ms).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Sweep until the deadline passes",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Internal-Secret",
+                "value": "{{internalSecret}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/internal/sweep",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "internal",
+                "sweep"
+              ]
+            },
+            "description": "Runs the sweeper. In production this is called every minute by Cloud Scheduler.\n\nWith POS_STATUS_LOOKUP on it asks Kitchry for the order's status once before expiring anything \u2014 that single call is what separates 'Kitchry never accepted' from 'Kitchry accepted and the webhook was lost'.\n\nThis request re-runs itself until the deadline has passed, so it needs the Collection Runner with a delay of about 500 ms.\n\nKitchry still says 'queued' at this point, so the order is expired and the hold released."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "2198d806-47cf-42be-a33e-9f0cb409b031",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const attempts = Number(pm.environment.get('sweepAttempts') || 0);",
+                  "",
+                  "// The deadline has not passed yet on the first few runs; keep sweeping.",
+                  "if (body.expired === 0 && attempts < 120) {",
+                  "    pm.environment.set('sweepAttempts', attempts + 1);",
+                  "    postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.environment.unset('sweepAttempts');",
+                  "    pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "    pm.test('one order expired', () => pm.expect(body.expired).to.eql(1));",
+                  "    pm.test('Kitchry was asked before voiding', () =>",
+                  "        pm.expect(body.details[0].pos_status).to.be.oneOf(['queued', 'unknown']));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Wait for the late acceptance and confirm nothing changed",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "Re-runs for a while so the late webhook has time to land, then asserts the order is untouched.\n\nCheck the service logs for LATE_POS_ACCEPT (WARNING) and POS_WEBHOOK_HANDLED with action=no_change. The webhook was matched and recorded, not discarded, and it changed nothing."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "cf5c0b2f-5ff1-45e5-a32d-0274dba21f5f",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const checks = Number(pm.environment.get('lateChecks') || 0);",
+                  "",
+                  "if (checks < 60) {",
+                  "    pm.environment.set('lateChecks', checks + 1);",
+                  "    postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.environment.unset('lateChecks');",
+                  "    pm.test('still expired \u2014 nothing leaves a terminal state', () =>",
+                  "        pm.expect(body.status).to.eql('EXPIRED_NO_RESPONSE'));",
+                  "    pm.test('not re-captured', () =>",
+                  "        pm.expect(body.payment_state).to.eql('VOIDED'));",
+                  "    pm.test('no collection number appeared', () =>",
+                  "        pm.expect(body.collection_number).to.be.null);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "5. Duplicate webhook",
+      "description": "Kitchry sends the same order.accepted twice with the same event_id.\n\nWEBHOOK_EVENT_ID is what makes this survivable: the second one is claimed against the first, logged as WEBHOOK_DEDUPED, answered 200 and has no side effect. Exactly one PAYMENT_CAPTURED appears in the logs.\n\nThe same guard is what stops a replayed order.rejected refunding a customer twice \u2014 see folder 9, where it is off.\n\nRun the service with every proposed change on:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Create order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "An order whose acceptance webhook is going to arrive twice.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Authorise and send to a POS that double-sends",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "test_behaviour 'duplicate_accept': the fake POS delivers the identical order.accepted payload twice, same event_id. A replay, not a new event.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"duplicate_accept\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "",
+                  "pm.test('202 Accepted, not 200 SUCCEEDED', () => pm.response.to.have.status(202));",
+                  "pm.test('order is with the POS, not confirmed', () =>",
+                  "    pm.expect(body.status).to.eql('SENT_TO_POS'));",
+                  "pm.test('money is held, not taken', () =>",
+                  "    pm.expect(body.payment_state).to.eql('AUTHORISED'));",
+                  "pm.test('no collection number yet \u2014 nothing is confirmed', () =>",
+                  "    pm.expect(body.collection_number).to.be.undefined);",
+                  "pm.test('the kiosk is told to poll', () =>",
+                  "    pm.expect(body.poll_after_ms).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Poll until ACCEPTED \u2014 captured exactly once",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "The order is accepted and captured once. Check the logs for a single PAYMENT_CAPTURED alongside a WEBHOOK_DEDUPED."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "513ad2d0-f7e7-461d-983d-9bdf294d319e",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
+                  "",
+                  "if (!body.terminal && attempts < 60) {",
+                  "    pm.environment.set('pollAttempts', attempts + 1);",
+                  "    postman.setNextRequest(pm.info.requestName);   // poll again",
+                  "} else {",
+                  "    pm.environment.unset('pollAttempts');",
+                  "    pm.test('reached a terminal state', () => pm.expect(body.terminal).to.be.true);",
+                  "    pm.test('accepted', () => pm.expect(body.status).to.eql('ACCEPTED'));",
+                  "    pm.test('captured (once \u2014 see WEBHOOK_DEDUPED in the logs)', () =>",
+                  "        pm.expect(body.payment_state).to.eql('CAPTURED'));",
+                  "    pm.test('no refunds', () => pm.expect(body.refunds).to.eql(0));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "6. Bad signature",
+      "description": "A webhook whose HMAC does not verify is rejected with 401 \u2014 and the webhook_ingress row still exists, because ingress is written before validation is attempted.\n\nThe 401 body carries the ingress_id it was written under. The row has signature_result=invalid, and the log line WEBHOOK_INGRESS precedes POS_WEBHOOK_RECEIVED (sig=invalid).\n\nThe fake POS can also produce this on its own with test_behaviour 'bad_signature'.\n\nRun the service with every proposed change on:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Create order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "An order for a forged webhook to fail to resolve.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Authorise and send (POS stays silent)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "Leaves the order in SENT_TO_POS so there is something for the forged webhook to try to change.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"silent\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "",
+                  "pm.test('202 Accepted, not 200 SUCCEEDED', () => pm.response.to.have.status(202));",
+                  "pm.test('order is with the POS, not confirmed', () =>",
+                  "    pm.expect(body.status).to.eql('SENT_TO_POS'));",
+                  "pm.test('money is held, not taken', () =>",
+                  "    pm.expect(body.payment_state).to.eql('AUTHORISED'));",
+                  "pm.test('no collection number yet \u2014 nothing is confirmed', () =>",
+                  "    pm.expect(body.collection_number).to.be.undefined);",
+                  "pm.test('the kiosk is told to poll', () =>",
+                  "    pm.expect(body.poll_after_ms).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Forge an order.accepted with an invalid signature",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Kitchry-Signature",
+                "value": "deadbeefdeadbeefdeadbeef"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/kitchry",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "kitchry"
+              ]
+            },
+            "description": "A well-formed acceptance with a junk X-Kitchry-Signature. Rejected with 401 before any matching happens.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_FORGED0000000000000000001\",\n  \"event\": \"order.accepted\",\n  \"external_id\": \"{{displayId}}\",\n  \"vendor_ref\": \"ktc_q_a41f0c\",\n  \"occurred_at\": \"2026-07-24T13:14:44Z\",\n  \"reason\": null\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "96197db1-88e9-49fb-89b2-681d29efcfda",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('rejected on the signature', () =>",
+                  "    pm.expect(body.outcome).to.eql('INVALID_SIGNATURE'));",
+                  "pm.test('a webhook_ingress row was written anyway', () =>",
+                  "    pm.expect(body.ingress_id).to.be.a('string'));",
+                  "pm.environment.set('ingressId', body.ingress_id);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Confirm the order is untouched",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "A forged webhook cannot move an order. It is still waiting on the real POS, and nothing has been captured."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "c87c87b5-1abf-4275-9696-c1d6e81822dd",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('still waiting on the POS', () =>",
+                  "    pm.expect(body.status).to.eql('SENT_TO_POS'));",
+                  "pm.test('nothing captured', () =>",
+                  "    pm.expect(body.payment_state).to.eql('AUTHORISED'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "7. Idempotency",
+      "description": "A kiosk that retries POST /orders \u2014 because the network dropped the response, not because the customer ordered twice \u2014 must not create a second order.\n\nContract v2.4 puts idempotency_key in the request body, not in a header, and its format in the case is the kiosk session id plus a counter: 6f1c9a02-1. The key is scoped to the merchant.\n\nRun the service with every proposed change on:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Create order with key 6f1c9a02-1",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "The first call from kiosk session 6f1c9a02.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"6f1c9a02-1\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "4d4efb14-c3ac-43bd-9f3f-d07a4bdee03e",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('firstOrderId', body.order_id);",
+                  "pm.environment.set('firstDisplayId', body.display_id);",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Replay key 6f1c9a02-1",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "The same key and the same body. Returns the original order rather than creating a new one \u2014 same order_id, same display_id \u2014 so the customer is never charged twice or given two collection numbers.\n\nNote: this run only proves idempotency if the service has not been restarted since the previous request, because STORE=memory starts empty.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"6f1c9a02-1\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "dacd3936-2a4d-4c2f-81da-045667ca013a",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('same order_id as the first call', () =>",
+                  "    pm.expect(body.order_id).to.eql(pm.environment.get('firstOrderId')));",
+                  "pm.test('same display_id', () =>",
+                  "    pm.expect(body.display_id).to.eql(pm.environment.get('firstDisplayId')));",
+                  "pm.test('still CREATED, not duplicated', () =>",
+                  "    pm.expect(body.status).to.eql('CREATED'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "8. Legacy mode (the defect)",
+      "description": "The same silent-POS scenario against the broken flow.\n\nREQUIRES LEGACY_FLOW=true. The first request checks and fails loudly otherwise.\n\nWhat you should see: POST /payments returns 200 SUCCEEDED with a collection number, the card is captured before Kitchry has accepted anything, kiosk_order.status is NEW and stays NEW, no deadline is set, the sweeper has nothing to find, and the order sits there charged. That is ORD-8842.\n\nRun the service as the contract has it today:\n\n```\nSTORE=memory LEGACY_FLOW=true TEST_DELAY_SCALE=0.01 \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Check the service is in legacy mode",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/healthz",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "healthz"
+              ]
+            },
+            "description": "Guard rail, and a look at the flags. LEGACY_FLOW forces all four proposed changes off, so this is contract v2.4 exactly rather than a half-fixed hybrid."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "0c037251-cd31-46e8-bbb6-5553aabe392b",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('service is running the legacy flow', function () {",
+                  "    pm.expect(body.flow, \"restart the service with LEGACY_FLOW=true before running this folder\").to.eql('legacy');",
+                  "});",
+                  "pm.environment.set('flags', JSON.stringify(body.flags));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Create order (GBP 24.60, the ORD-8842 cart)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "The same cart as the incident. Note the status: NEW.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Pay \u2014 charged on 202 queued",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "The defect. Kitchry returns 202 queued, which only means the order joined a queue, and the legacy flow treats that as good enough to take the money.\n\n200 SUCCEEDED plus a collection number: the kiosk prints a receipt and shows 'order confirmed' for food nobody has agreed to make.\n\nLogs: PAYMENT_INTENT_CREATED, PAYMENT_SUCCEEDED, ORDER_CONFIRMED_TO_KIOSK.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"silent\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "01759330-a68f-454e-a59b-e3f11f3aac40",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('200 SUCCEEDED (the bug)', () => pm.response.to.have.status(200));",
+                  "pm.test('kiosk is told the order is confirmed', () =>",
+                  "    pm.expect(body.status).to.eql('SUCCEEDED'));",
+                  "pm.test('card already captured', () =>",
+                  "    pm.expect(body.payment_state).to.eql('SUCCEEDED'));",
+                  "pm.test('the order itself is still just NEW', () =>",
+                  "    pm.expect(body.order_status).to.eql('NEW'));",
+                  "pm.test('collection number handed out on a queue ack', () =>",
+                  "    pm.expect(body.collection_number).to.not.be.null);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Sweep \u2014 nothing to find",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Internal-Secret",
+                "value": "{{internalSecret}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/internal/sweep",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "internal",
+                "sweep"
+              ]
+            },
+            "description": "Legacy sets no deadline, so the sweeper cannot see the order. No retry, no timeout, no alert, no refund: nothing in the system reacts, which is precisely what happened for days."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "cd983996-3386-4bb6-bbd8-12c9e8661074",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('the sweeper has no candidates', () =>",
+                  "    pm.expect(body.candidates).to.eql(0));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "The customer is charged for an order nobody accepted",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "Charged, status NEW, no deadline, and no way for the system to notice. Indistinguishable from an order created a second ago and never paid for.\n\nCompare with folder 2, which is the same scenario on the corrected flow."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "1509cbc0-282d-443a-a27a-238d96944dc3",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('money has left the customer', () =>",
+                  "    pm.expect(body.payment_state).to.eql('SUCCEEDED'));",
+                  "pm.test('status is NEW, exactly as a brand new order would be', () =>",
+                  "    pm.expect(body.status).to.eql('NEW'));",
+                  "pm.test('order never reached a terminal state', () =>",
+                  "    pm.expect(body.terminal).to.be.false);",
+                  "pm.test('no deadline was ever set', () =>",
+                  "    pm.expect(body.deadline_at).to.be.null);",
+                  "pm.test('GBP 24.60 of exposure', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Daily rollup names the gap",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Internal-Secret",
+                "value": "{{internalSecret}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/internal/rollup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "internal",
+                "rollup"
+              ]
+            },
+            "description": "DAILY_ROLLUP per merchant. The original read orders=241 accepted=236 cancelled=3 paid=239 \u2014 two orders paid for and resolved neither way \u2014 and nobody noticed, because nothing subtracted.\n\nHere the same arithmetic is done and logged at WARNING when paid exceeds accepted + cancelled."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "36a294e3-f8e0-4195-b625-af6b069f913a",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('at least one order is paid and unresolved', () =>",
+                  "    pm.expect(body.unaccounted_total).to.be.above(0));",
+                  "pm.test('the merchant is named', () =>",
+                  "    pm.expect(body.merchants[0].merchant).to.eql('4f2a-camden'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "9. Contract as-is",
+      "description": "The four weaknesses of contract v2.4, each shown failing.\n\nREQUIRES LEGACY_FLOW=true, which forces every proposed change off.\n\n1. Webhooks carry no event_id and are not deduplicated: a replayed order.rejected refunds the customer twice.\n2. Webhooks are matched inside a fixed 30 minute window and discarded outside it: a legitimate acceptance at 34 minutes is thrown away.\n3. The backend sends no Idempotency-Key: a retry after a 5xx queues a second kitchen order.\n4. A silent POS leaves the customer charged, with nothing in the system reacting.\n\nThe 30 minute window is scaled by TEST_DELAY_SCALE alongside the fake POS's delays, so at 0.01 it is about 18 seconds and the '34 minute' acceptance lands at ~21.\n\nRun the service as the contract has it today:\n\n```\nSTORE=memory LEGACY_FLOW=true TEST_DELAY_SCALE=0.01 \\\n  uvicorn app.main:app --port 8080\n```",
+      "item": [
+        {
+          "name": "Check the service is running the contract as-is",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/healthz",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "healthz"
+              ]
+            },
+            "description": "All four proposal flags must read false. LEGACY_FLOW forces them off even if the environment sets them."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "248d5195-713f-4edd-bd4b-d6bc59b62a58",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('legacy flow', () => pm.expect(body.flow).to.eql('legacy'));",
+                  "pm.test('WEBHOOK_EVENT_ID off', () =>",
+                  "    pm.expect(body.flags.WEBHOOK_EVENT_ID).to.be.false);",
+                  "pm.test('MATCH_WITHOUT_WINDOW off', () =>",
+                  "    pm.expect(body.flags.MATCH_WITHOUT_WINDOW).to.be.false);",
+                  "pm.test('POS_IDEMPOTENCY_KEY off', () =>",
+                  "    pm.expect(body.flags.POS_IDEMPOTENCY_KEY).to.be.false);",
+                  "pm.test('POS_STATUS_LOOKUP off', () =>",
+                  "    pm.expect(body.flags.POS_STATUS_LOOKUP).to.be.false);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "1a. Create an order that will be rejected",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "The order behind the duplicate-refund exposure.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "1b. Pay \u2014 money taken on 202 queued",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "Captured immediately, as legacy does. That is what turns a later rejection into a refund rather than a void.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"silent\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "4d654881-9f03-49b9-a2cf-5cf7caaa4971",
+                "exec": [
+                  "pm.test('charged', () =>",
+                  "    pm.expect(pm.response.json().payment_state).to.eql('SUCCEEDED'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "1c. order.rejected from Kitchry",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/kitchry",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "kitchry"
+              ]
+            },
+            "description": "A genuine, correctly signed rejection, in the shape contract v2.4 specifies: no event_id anywhere in the payload.\n\nThe signature is computed in the pre-request script, the same way Kitchry computes it.\n\nLogs: REFUND_INITIATED, REFUND_SUCCEEDED.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event\": \"order.rejected\",\n  \"external_id\": \"{{displayId}}\",\n  \"vendor_ref\": \"ktc_q_a41f0c\",\n  \"occurred_at\": \"2026-07-24T13:14:44Z\",\n  \"reason\": \"ITEM_UNAVAILABLE\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "627183b5-2281-4dc4-aa1a-dfb21626e04c",
+                "exec": [
+                  "// HMAC-SHA256 over the raw body, exactly the bytes Postman will send.",
+                  "const CryptoJS = require('crypto-js');",
+                  "const raw = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const secret = pm.environment.get('webhookSecret');",
+                  "const signature = CryptoJS.HmacSHA256(raw, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Kitchry-Signature', value: signature });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "875c8754-f72f-4a87-b46f-732207b478d7",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('accepted and applied', () => pm.response.to.have.status(200));",
+                  "pm.test('order cancelled', () =>",
+                  "    pm.expect(body.outcome).to.eql('REJECTED'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "1d. The identical webhook again \u2014 refunded twice",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/kitchry",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "kitchry"
+              ]
+            },
+            "description": "Byte for byte the same message. Kitchry does not guarantee at-most-once delivery and the payload has no stable id, so there is nothing to recognise it by.\n\nThe result is a second row in `refund` for one payment: the customer gets their money back twice. Query 6 in schema/queries.sql finds these.\n\nFolder 5 is the same replay with WEBHOOK_EVENT_ID on, where it is deduplicated instead.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event\": \"order.rejected\",\n  \"external_id\": \"{{displayId}}\",\n  \"vendor_ref\": \"ktc_q_a41f0c\",\n  \"occurred_at\": \"2026-07-24T13:14:44Z\",\n  \"reason\": \"ITEM_UNAVAILABLE\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "627183b5-2281-4dc4-aa1a-dfb21626e04c",
+                "exec": [
+                  "// HMAC-SHA256 over the raw body, exactly the bytes Postman will send.",
+                  "const CryptoJS = require('crypto-js');",
+                  "const raw = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const secret = pm.environment.get('webhookSecret');",
+                  "const signature = CryptoJS.HmacSHA256(raw, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Kitchry-Signature', value: signature });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "f0cb37e0-b196-47aa-acb8-c0cb123868ee",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('processed again, not deduplicated', () =>",
+                  "    pm.expect(body.outcome).to.eql('REJECTED'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "1e. Two refunds for one payment",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "`refunds` counts the rows in the `refund` table for this order's payment. Two."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "11debd97-dcde-47f5-a7c3-ba3ccd1b8050",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('the money went back twice', () =>",
+                  "    pm.expect(body.refunds).to.eql(2));",
+                  "pm.test('order is CANCELLED', () =>",
+                  "    pm.expect(body.status).to.eql('CANCELLED'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "2a. Create an order whose acceptance will be late",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "This one gets an acceptance after the matching window has closed.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "2b. Pay \u2014 POS will accept at ~35 simulated minutes",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "test_behaviour 'accept_late'. At TEST_DELAY_SCALE=0.01 the acceptance lands at about 21 seconds, and the 30 minute window is scaled to about 18.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"accept_late\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "92ec87a4-1f13-4aa8-9ac7-c5e3f3a37138",
+                "exec": [
+                  "pm.test('charged immediately, as legacy does', () =>",
+                  "    pm.expect(pm.response.json().payment_state).to.eql('SUCCEEDED'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "2c. Wait for the late acceptance \u2014 and watch it be discarded",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "Re-runs while the acceptance arrives. The webhook is genuine and correctly signed, but it falls outside the fixed 30 minute window, so it is discarded with POS_WEBHOOK_UNMATCHED (WARNING, action=discarded) and the order stays NEW forever.\n\nThis is the second defect exactly as it happened: a legitimate acceptance at 34 minutes, thrown away.\n\nCheck the logs for POS_WEBHOOK_UNMATCHED with note 'outside the 30m active window'."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "ce4a66ea-462b-469c-909c-925959dc2735",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const checks = Number(pm.environment.get('lateChecks') || 0);",
+                  "",
+                  "if (checks < 80) {",
+                  "    pm.environment.set('lateChecks', checks + 1);",
+                  "    postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.environment.unset('lateChecks');",
+                  "    pm.test('the acceptance was thrown away \u2014 still NEW', () =>",
+                  "        pm.expect(body.status).to.eql('NEW'));",
+                  "    pm.test('and the customer is still charged', () =>",
+                  "        pm.expect(body.payment_state).to.eql('SUCCEEDED'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "3a. Send an order to Kitchry (no Idempotency-Key)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/fake-kitchry/v2/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "fake-kitchry",
+                "v2",
+                "orders"
+              ]
+            },
+            "description": "Straight to the POS, the way the backend sends it under contract v2.4: no Idempotency-Key header, because the contract has none.\n\nCaptures the vendor_ref so the next request can compare.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"external_id\": \"ORD-RETRY-DEMO\",\n  \"location\": \"camden\",\n  \"items\": [\n    {\n      \"plu\": \"AVO_TOAST\",\n      \"qty\": 2\n    }\n  ],\n  \"test_behaviour\": \"silent\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "c5365ce5-d856-463d-904f-53f78e3ee083",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('firstVendorRef', body.vendor_ref);",
+                  "pm.test('202 queued', () => pm.response.to.have.status(202));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "3b. The retry \u2014 a second kitchen order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/fake-kitchry/v2/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "fake-kitchry",
+                "v2",
+                "orders"
+              ]
+            },
+            "description": "What a retry after a 5xx or a timeout looks like from Kitchry's side. With no idempotency key there is nothing to recognise it by, so it is queued again under a new vendor_ref: the kitchen makes the order twice and the customer paid once.\n\nWith POS_IDEMPOTENCY_KEY on, the backend sends Idempotency-Key: {order_id} and this returns the original 202 and the original vendor_ref instead.\n\nQuery 7 in schema/queries.sql finds these in pos_event.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"external_id\": \"ORD-RETRY-DEMO\",\n  \"location\": \"camden\",\n  \"items\": [\n    {\n      \"plu\": \"AVO_TOAST\",\n      \"qty\": 2\n    }\n  ],\n  \"test_behaviour\": \"silent\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "e6d5c2fe-fa7d-4408-af1e-a783e6e65b43",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('queued a second time', () => pm.response.to.have.status(202));",
+                  "pm.test('a different vendor_ref \u2014 two kitchen orders', () =>",
+                  "    pm.expect(body.vendor_ref).to.not.eql(",
+                  "        pm.environment.get('firstVendorRef')));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "4a. Create the ORD-8842 order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "description": "The incident cart, one more time, on the contract as it is.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.environment.set('orderId', body.order_id);",
+                  "pm.environment.set('displayId', body.display_id);",
+                  "pm.environment.set('totalMinor', body.total_minor);",
+                  "",
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('priced from the catalogue (GBP 24.60, as ORD-8842 was)', () =>",
+                  "    pm.expect(body.total_minor).to.eql(2460));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "4b. Pay \u2014 and there the money stays",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments"
+              ]
+            },
+            "description": "Kitchry queues it and never answers. The customer is charged GBP 24.60 and told the order is confirmed.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"order_id\": \"{{orderId}}\",\n  \"amount_minor\": \"{{totalMinor}}\",\n  \"test_behaviour\": \"silent\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "bb05ace5-1454-457c-8380-9d0982ce3ea4",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('200 SUCCEEDED', () => pm.response.to.have.status(200));",
+                  "pm.test('charged', () =>",
+                  "    pm.expect(body.payment_state).to.eql('SUCCEEDED'));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "4c. Nothing reacts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{orderId}}"
+              ]
+            },
+            "description": "No deadline, no sweeper candidate, no alert, no refund. The order will read NEW until somebody reads a support ticket. This is ORD-8842."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "id": "cc03d0f5-d939-4fe4-a282-5eb24d403c46",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('still NEW', () => pm.expect(body.status).to.eql('NEW'));",
+                  "pm.test('still charged', () =>",
+                  "    pm.expect(body.payment_state).to.eql('SUCCEEDED'));",
+                  "pm.test('no deadline exists to expire it', () =>",
+                  "    pm.expect(body.deadline_at).to.be.null);",
+                  "pm.test('no refund', () => pm.expect(body.refunds).to.eql(0));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    }
+  ]
+}
