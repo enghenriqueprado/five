@@ -445,6 +445,13 @@ are captured into the environment as you go.
 | 5. Duplicate webhook | the same `event_id` twice, one capture | fixed |
 | 6. Bad signature | 401, and the `webhook_ingress` row still exists | fixed |
 | 7. Idempotency | the same key twice returns the same order | fixed |
+
+Idempotency keys are minted in the contract's own format — the kiosk session
+id plus a counter, `6f1c9a02-1` — by a pre-request script, not as random
+UUIDs. A session expires after five idle minutes and the counter restarts
+with it, so a Runner execution looks like one customer at the terminal. The
+replay request in folder 7 deliberately does not mint a new key: same
+session, same counter, because it is the same order attempt.
 | 8. Legacy mode | the same silent scenario charged and stuck on `NEW` | as-is |
 | 9. Contract as-is | all four contract weaknesses, each failing | as-is |
 

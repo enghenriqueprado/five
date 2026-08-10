@@ -1,6 +1,6 @@
 {
   "info": {
-    "_postman_id": "90dd2f48-2c8b-4745-88a1-3dc569fed6a8",
+    "_postman_id": "eacf4a9a-c395-421c-ba26-886418f046e6",
     "name": "five \u2014 order integrity service",
     "description": "Walks through the kiosk/Kitchry order integrity case end to end.\n\n## Before you start\n\nSelect the **five \u2014 local** environment (or duplicate it and point baseUrl at your Cloud Run URL).\n\nTwo server configurations are used, and each folder says which one it needs:\n\n**Fixed** \u2014 folders 1 to 7:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```\n\n**As-is** \u2014 folders 8 and 9:\n\n```\nSTORE=memory LEGACY_FLOW=true TEST_DELAY_SCALE=0.01 \\\n  uvicorn app.main:app --port 8080\n```\n\nTEST_DELAY_SCALE=0.01 scales every simulated duration \u2014 the fake POS's delays, the POS retry backoff and the 30 minute matching window \u2014 so folder 4 does not take 35 real minutes.\n\n## How to run it\n\nUse the **Collection Runner**, one folder at a time, with a delay of about 500 ms. Several requests re-run themselves to poll, and that only works in the Runner.\n\nRequests are chained: order_id, display_id and total_minor are captured into the environment as you go, so nothing has to be copied by hand.\n\nWatch the service's stdout alongside the runs. The structured log is where LATE_POS_ACCEPT, WEBHOOK_DEDUPED, POS_WEBHOOK_UNMATCHED and ILLEGAL_TRANSITION show up, and it is written to match the production log the case is drawn from.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
@@ -32,15 +32,42 @@
             "description": "Creates the kiosk_order row and prices the lines from the hardcoded SKU catalogue. Captures order_id, display_id and total_minor into the environment for everything that follows.\n\nLog: ORDER_CREATED (order-service).",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -86,7 +113,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
+                "id": "5ceeb7c5-105d-47de-a08a-0fd4a5dc0943",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -127,7 +154,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "4678df23-c58d-49b0-9939-c6a212ae20b4",
+                "id": "40f08d5c-b279-45e4-819d-465052014c83",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
@@ -181,15 +208,42 @@
             "description": "Avocado toast x2, flat white x2, espresso \u2014 2460 minor units, the value of the order in the incident.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -235,7 +289,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
+                "id": "5ceeb7c5-105d-47de-a08a-0fd4a5dc0943",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -276,7 +330,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "b8578dbd-9e2d-48d0-99fb-aabca5d034bd",
+                "id": "d4d81bbf-b702-410a-9295-79f34ea0f92d",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('waiting on the POS', () =>",
@@ -320,7 +374,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "8d04085a-c02a-4be0-a2f4-4d9c2fb5d852",
+                "id": "1e03d93a-1bcb-4f39-b6d6-07e0616213d4",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('sweepAttempts') || 0);",
@@ -364,7 +418,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "8761d5a5-80f8-486d-861a-deebec77cbc0",
+                "id": "61548e35-9d3d-404f-9220-ff6df093a132",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('terminal', () => pm.expect(body.terminal).to.be.true);",
@@ -412,15 +466,42 @@
             "description": "A normal order that the kitchen is going to turn down.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -466,7 +547,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
+                "id": "5ceeb7c5-105d-47de-a08a-0fd4a5dc0943",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -507,7 +588,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "191d9332-dacb-4e07-8b7c-afce7e6f459e",
+                "id": "872b51af-b5dd-4789-840b-ac8410845823",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
@@ -561,15 +642,42 @@
             "description": "An ordinary order whose POS will take far too long.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -615,7 +723,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
+                "id": "5ceeb7c5-105d-47de-a08a-0fd4a5dc0943",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -661,7 +769,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "8d04085a-c02a-4be0-a2f4-4d9c2fb5d852",
+                "id": "1e03d93a-1bcb-4f39-b6d6-07e0616213d4",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('sweepAttempts') || 0);",
@@ -705,7 +813,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "4f8f8b30-a77e-4f9e-bef7-fd9d9eddafa2",
+                "id": "7d4b52f2-3473-42e4-87bb-44ed200be0cb",
                 "exec": [
                   "const body = pm.response.json();",
                   "const checks = Number(pm.environment.get('lateChecks') || 0);",
@@ -756,15 +864,42 @@
             "description": "An order whose acceptance webhook is going to arrive twice.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -810,7 +945,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
+                "id": "5ceeb7c5-105d-47de-a08a-0fd4a5dc0943",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -851,7 +986,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "8f376b9b-f443-41d9-a909-845016906c8c",
+                "id": "db771d7b-5e7d-4bda-9c42-e7b78a67cde1",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
@@ -901,15 +1036,42 @@
             "description": "An order for a forged webhook to fail to resolve.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -955,7 +1117,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
+                "id": "5ceeb7c5-105d-47de-a08a-0fd4a5dc0943",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -1009,7 +1171,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "b4a855e4-6b4a-4a4e-bdeb-09bf2b6994d4",
+                "id": "4ba0cc25-8d53-4aca-b10b-abc6dc41e594",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
@@ -1046,7 +1208,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "85b674af-5688-45b5-8697-3e58548aca0c",
+                "id": "e575a0f2-c53d-4199-9ac3-7ed00392c8e8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('still waiting on the POS', () =>",
@@ -1066,7 +1228,7 @@
       "description": "A kiosk that retries POST /orders \u2014 because the network dropped the response, not because the customer ordered twice \u2014 must not create a second order.\n\nContract v2.4 puts idempotency_key in the request body, not in a header, and its format in the case is the kiosk session id plus a counter: 6f1c9a02-1. The key is scoped to the merchant.\n\nRun the service with every proposed change on:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```",
       "item": [
         {
-          "name": "Create order with key 6f1c9a02-1",
+          "name": "Create order \u2014 session id plus counter",
           "request": {
             "method": "POST",
             "header": [
@@ -1084,18 +1246,45 @@
                 "orders"
               ]
             },
-            "description": "The first call from kiosk session 6f1c9a02.",
+            "description": "The first order of a kiosk session. The pre-request script mints the key in the contract's format: eight hex characters for the session, a dash, and the order's number within it \u2014 6f1c9a02-1 in the case materials.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"6f1c9a02-1\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "a7dca904-fed4-4753-b7b9-1b6dde2b70b2",
+                "id": "29914aa2-3bd5-480f-a83d-b9c8cd603f1f",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('firstOrderId', body.order_id);",
@@ -1111,7 +1300,7 @@
           "response": []
         },
         {
-          "name": "Replay key 6f1c9a02-1",
+          "name": "Replay the same key",
           "request": {
             "method": "POST",
             "header": [
@@ -1129,10 +1318,10 @@
                 "orders"
               ]
             },
-            "description": "The same key and the same body. Returns the original order rather than creating a new one \u2014 same order_id, same display_id \u2014 so the customer is never charged twice or given two collection numbers.\n\nNote: this run only proves idempotency if the service has not been restarted since the previous request, because STORE=memory starts empty.",
+            "description": "The same key and the same body \u2014 no new key is minted, which is exactly what a kiosk retry looks like: same session, same counter, because it is the same order attempt.\n\nReturns the original order rather than creating a new one \u2014 same order_id, same display_id \u2014 so the customer is never charged twice or given two collection numbers.\n\nNote: this run only proves idempotency if the service has not been restarted since the previous request, because STORE=memory starts empty.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"6f1c9a02-1\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
@@ -1140,7 +1329,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "ab07f2de-64c1-47e5-8c30-677568121198",
+                "id": "38aa6efd-dd87-449f-9789-eac1ded844ee",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('same order_id as the first call', () =>",
@@ -1182,7 +1371,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "c28e59b9-d836-49c7-bb94-49a71785274c",
+                "id": "97f8b4ce-58c4-44fb-a42e-34c613ea1c8c",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('service is running the legacy flow', function () {",
@@ -1217,15 +1406,42 @@
             "description": "The same cart as the incident. Note the status: NEW.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -1271,7 +1487,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "2d920b5b-cfc6-403d-bcae-b9b47f9d1dfb",
+                "id": "d9b59aae-fd88-4b07-996e-f3aa05ed01be",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('200 SUCCEEDED (the bug)', () => pm.response.to.have.status(200));",
@@ -1316,7 +1532,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "f6e92cf7-c4a0-4b50-a8fd-87dc4097fee8",
+                "id": "1caac96c-89ea-4e7b-ba4c-36849a7d7793",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('the sweeper has no candidates', () =>",
@@ -1349,7 +1565,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "5f3d2615-c001-48d9-b2ab-bcbee394229f",
+                "id": "aa64ac5a-b240-4942-b7cd-c7b01b2d6119",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('money has left the customer', () =>",
@@ -1395,7 +1611,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "08256696-56d1-4995-981e-6da2f44367d2",
+                "id": "434f0af6-34ac-47ea-90d8-1b74222f5644",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('at least one order is paid and unresolved', () =>",
@@ -1435,7 +1651,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "e8c0c4a1-34d1-438c-be8f-9bf3e32a135c",
+                "id": "e3105258-c965-46b7-a80e-c93d5ba544af",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('legacy flow', () => pm.expect(body.flow).to.eql('legacy'));",
@@ -1475,15 +1691,42 @@
             "description": "The order behind the duplicate-refund exposure.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -1529,7 +1772,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "7038526a-6dd3-4dd1-92a4-0e13bc4be916",
+                "id": "31114038-9107-487a-a068-747b6f15692e",
                 "exec": [
                   "pm.test('charged', () =>",
                   "    pm.expect(pm.response.json().payment_state).to.eql('SUCCEEDED'));"
@@ -1570,7 +1813,7 @@
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
-                "id": "700222e7-1c2c-4eca-902c-34c612d8f755",
+                "id": "3c99bf65-befd-4db3-bd60-be3463e63307",
                 "exec": [
                   "// HMAC-SHA256 over the raw body, exactly the bytes Postman will send.",
                   "const CryptoJS = require('crypto-js');",
@@ -1585,7 +1828,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "96e074f8-a42d-45d9-b2b5-9a38572170a1",
+                "id": "0c951422-ce04-45dd-8a04-617e59bbe1df",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('accepted and applied', () => pm.response.to.have.status(200));",
@@ -1628,7 +1871,7 @@
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
-                "id": "700222e7-1c2c-4eca-902c-34c612d8f755",
+                "id": "3c99bf65-befd-4db3-bd60-be3463e63307",
                 "exec": [
                   "// HMAC-SHA256 over the raw body, exactly the bytes Postman will send.",
                   "const CryptoJS = require('crypto-js');",
@@ -1643,7 +1886,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "65fa34cc-190f-43ff-847b-07171e586722",
+                "id": "85c0a9a1-5c19-4167-8095-640c6f6b4fc0",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('processed again, not deduplicated', () =>",
@@ -1676,7 +1919,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "5aed739b-fc39-46d5-b398-8f0aabcdd18d",
+                "id": "0e8473dc-cf7f-4913-89d3-be0672eb7fee",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('the money went back twice', () =>",
@@ -1711,15 +1954,42 @@
             "description": "This one gets an acceptance after the matching window has closed.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -1765,7 +2035,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "41fc1eb3-6d8e-4f2c-9b49-5d40d557e02f",
+                "id": "975411d4-bf25-4e09-8a8b-ce69ef8004e6",
                 "exec": [
                   "pm.test('charged immediately, as legacy does', () =>",
                   "    pm.expect(pm.response.json().payment_state).to.eql('SUCCEEDED'));"
@@ -1797,7 +2067,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "a78ce7b4-34b7-4c49-a413-4bd69b121ce5",
+                "id": "af676fbd-2375-4c70-b452-709254a4b9a3",
                 "exec": [
                   "const body = pm.response.json();",
                   "const checks = Number(pm.environment.get('lateChecks') || 0);",
@@ -1850,7 +2120,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "2a21fc8d-a613-4082-96d2-1c1b22f9a2aa",
+                "id": "4d116df7-55be-4ad6-bd35-7b6c6d8d4021",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('firstVendorRef', body.vendor_ref);",
@@ -1893,7 +2163,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "5899a0f9-efaf-43ed-9808-ce18c3f51fe7",
+                "id": "e6276aa2-3130-4866-b8e0-6d021b0c2261",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('queued a second time', () => pm.response.to.have.status(202));",
@@ -1928,15 +2198,42 @@
             "description": "The incident cart, one more time, on the contract as it is.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{$guid}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
+              "raw": "{\n  \"device_id\": \"kiosk-cmdn-01\",\n  \"idempotency_key\": \"{{idempotencyKey}}\",\n  \"merchant_id\": \"4f2a-camden\",\n  \"currency\": \"GBP\",\n  \"lines\": [\n    {\n      \"sku\": \"AVO_TOAST\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"FLAT_WHITE\",\n      \"qty\": 2\n    },\n    {\n      \"sku\": \"ESPRESSO\",\n      \"qty\": 1\n    }\n  ]\n}"
             }
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "id": "e694083e-62ef-4711-8d39-24fdd75d92de",
+                "exec": [
+                  "const SESSION_IDLE_MS = 5 * 60 * 1000;",
+                  "const now = Date.now();",
+                  "const startedAt = Number(pm.environment.get('kioskSessionAt') || 0);",
+                  "let session = pm.environment.get('kioskSession');",
+                  "",
+                  "// A new customer walks up: new session id, counter back to zero.",
+                  "if (!session || now - startedAt > SESSION_IDLE_MS) {",
+                  "    session = Array.from({ length: 8 }, () =>",
+                  "        '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');",
+                  "    pm.environment.set('kioskSession', session);",
+                  "    pm.environment.set('kioskOrderSeq', 0);",
+                  "}",
+                  "pm.environment.set('kioskSessionAt', now);",
+                  "",
+                  "// Each order in the session takes the next counter value.",
+                  "const seq = Number(pm.environment.get('kioskOrderSeq') || 0) + 1;",
+                  "pm.environment.set('kioskOrderSeq', seq);",
+                  "pm.environment.set('idempotencyKey', session + '-' + seq);"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
+                "id": "4b7ebe30-c1b1-4212-aff2-76769bc11fa8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -1982,7 +2279,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "e0fc8678-d2cc-4361-b968-84989b60caaa",
+                "id": "781beef5-8f24-4ea0-b57b-2be9180e3ff5",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('200 SUCCEEDED', () => pm.response.to.have.status(200));",
@@ -2016,7 +2313,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "645834fe-6d9b-468b-a79a-617455e9f9b6",
+                "id": "182abdbe-74cf-403d-9dd8-5c8571b0d86a",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('still NEW', () => pm.expect(body.status).to.eql('NEW'));",
