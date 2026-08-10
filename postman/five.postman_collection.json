@@ -1,6 +1,6 @@
 {
   "info": {
-    "_postman_id": "0bc17218-fd3c-4750-807e-926f17f35019",
+    "_postman_id": "90dd2f48-2c8b-4745-88a1-3dc569fed6a8",
     "name": "five \u2014 order integrity service",
     "description": "Walks through the kiosk/Kitchry order integrity case end to end.\n\n## Before you start\n\nSelect the **five \u2014 local** environment (or duplicate it and point baseUrl at your Cloud Run URL).\n\nTwo server configurations are used, and each folder says which one it needs:\n\n**Fixed** \u2014 folders 1 to 7:\n\n```\nSTORE=memory ACCEPT_DEADLINE_SECONDS=10 TEST_DELAY_SCALE=0.01 \\\n  POS_IDEMPOTENCY_KEY=true WEBHOOK_EVENT_ID=true \\\n  MATCH_WITHOUT_WINDOW=true POS_STATUS_LOOKUP=true \\\n  uvicorn app.main:app --port 8080\n```\n\n**As-is** \u2014 folders 8 and 9:\n\n```\nSTORE=memory LEGACY_FLOW=true TEST_DELAY_SCALE=0.01 \\\n  uvicorn app.main:app --port 8080\n```\n\nTEST_DELAY_SCALE=0.01 scales every simulated duration \u2014 the fake POS's delays, the POS retry backoff and the 30 minute matching window \u2014 so folder 4 does not take 35 real minutes.\n\n## How to run it\n\nUse the **Collection Runner**, one folder at a time, with a delay of about 500 ms. Several requests re-run themselves to poll, and that only works in the Runner.\n\nRequests are chained: order_id, display_id and total_minor are captured into the environment as you go, so nothing has to be copied by hand.\n\nWatch the service's stdout alongside the runs. The structured log is where LATE_POS_ACCEPT, WEBHOOK_DEDUPED, POS_WEBHOOK_UNMATCHED and ILLEGAL_TRANSITION show up, and it is written to match the production log the case is drawn from.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
@@ -40,7 +40,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -86,7 +86,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -127,7 +127,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "da3570df-85cd-4372-987e-9c306c9621a3",
+                "id": "4678df23-c58d-49b0-9939-c6a212ae20b4",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
@@ -189,7 +189,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -235,7 +235,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -276,7 +276,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "d96a8353-7851-4687-8623-ac6fb87a56df",
+                "id": "b8578dbd-9e2d-48d0-99fb-aabca5d034bd",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('waiting on the POS', () =>",
@@ -320,7 +320,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "2198d806-47cf-42be-a33e-9f0cb409b031",
+                "id": "8d04085a-c02a-4be0-a2f4-4d9c2fb5d852",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('sweepAttempts') || 0);",
@@ -364,7 +364,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "8057d93d-8ba6-434c-9a4b-fa044d6215d0",
+                "id": "8761d5a5-80f8-486d-861a-deebec77cbc0",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('terminal', () => pm.expect(body.terminal).to.be.true);",
@@ -420,7 +420,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -466,7 +466,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -507,7 +507,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "d381f0b5-10d3-4695-b915-b8fe95b9cec0",
+                "id": "191d9332-dacb-4e07-8b7c-afce7e6f459e",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
@@ -569,7 +569,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -615,7 +615,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -661,7 +661,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "2198d806-47cf-42be-a33e-9f0cb409b031",
+                "id": "8d04085a-c02a-4be0-a2f4-4d9c2fb5d852",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('sweepAttempts') || 0);",
@@ -705,7 +705,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "cf5c0b2f-5ff1-45e5-a32d-0274dba21f5f",
+                "id": "4f8f8b30-a77e-4f9e-bef7-fd9d9eddafa2",
                 "exec": [
                   "const body = pm.response.json();",
                   "const checks = Number(pm.environment.get('lateChecks') || 0);",
@@ -764,7 +764,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -810,7 +810,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -851,7 +851,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "513ad2d0-f7e7-461d-983d-9bdf294d319e",
+                "id": "8f376b9b-f443-41d9-a909-845016906c8c",
                 "exec": [
                   "const body = pm.response.json();",
                   "const attempts = Number(pm.environment.get('pollAttempts') || 0);",
@@ -909,7 +909,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -955,7 +955,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "0a055317-ea1c-4377-a329-9e769a97f054",
+                "id": "6f67fdac-b89d-465b-ab41-ec0736cb7ec4",
                 "exec": [
                   "const body = pm.response.json();",
                   "",
@@ -1009,7 +1009,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "96197db1-88e9-49fb-89b2-681d29efcfda",
+                "id": "b4a855e4-6b4a-4a4e-bdeb-09bf2b6994d4",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
@@ -1046,7 +1046,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "c87c87b5-1abf-4275-9696-c1d6e81822dd",
+                "id": "85b674af-5688-45b5-8697-3e58548aca0c",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('still waiting on the POS', () =>",
@@ -1095,7 +1095,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "4d4efb14-c3ac-43bd-9f3f-d07a4bdee03e",
+                "id": "a7dca904-fed4-4753-b7b9-1b6dde2b70b2",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('firstOrderId', body.order_id);",
@@ -1140,7 +1140,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "dacd3936-2a4d-4c2f-81da-045667ca013a",
+                "id": "ab07f2de-64c1-47e5-8c30-677568121198",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('same order_id as the first call', () =>",
@@ -1167,22 +1167,22 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/healthz",
+              "raw": "{{baseUrl}}/health",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
-                "healthz"
+                "health"
               ]
             },
-            "description": "Guard rail, and a look at the flags. LEGACY_FLOW forces all four proposed changes off, so this is contract v2.4 exactly rather than a half-fixed hybrid."
+            "description": "Guard rail, and a look at the flags. LEGACY_FLOW forces all four proposed changes off, so this is contract v2.4 exactly rather than a half-fixed hybrid.\n\nUses /health rather than /healthz: Google's frontend swallows the exact path /healthz on *.run.app and never forwards it to the container. Both paths serve the same handler, and /health works everywhere."
           },
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "0c037251-cd31-46e8-bbb6-5553aabe392b",
+                "id": "c28e59b9-d836-49c7-bb94-49a71785274c",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('service is running the legacy flow', function () {",
@@ -1225,7 +1225,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -1271,7 +1271,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "01759330-a68f-454e-a59b-e3f11f3aac40",
+                "id": "2d920b5b-cfc6-403d-bcae-b9b47f9d1dfb",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('200 SUCCEEDED (the bug)', () => pm.response.to.have.status(200));",
@@ -1316,7 +1316,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "cd983996-3386-4bb6-bbd8-12c9e8661074",
+                "id": "f6e92cf7-c4a0-4b50-a8fd-87dc4097fee8",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('the sweeper has no candidates', () =>",
@@ -1349,7 +1349,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "1509cbc0-282d-443a-a27a-238d96944dc3",
+                "id": "5f3d2615-c001-48d9-b2ab-bcbee394229f",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('money has left the customer', () =>",
@@ -1395,7 +1395,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "36a294e3-f8e0-4195-b625-af6b069f913a",
+                "id": "08256696-56d1-4995-981e-6da2f44367d2",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('at least one order is paid and unresolved', () =>",
@@ -1420,12 +1420,12 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/healthz",
+              "raw": "{{baseUrl}}/health",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
-                "healthz"
+                "health"
               ]
             },
             "description": "All four proposal flags must read false. LEGACY_FLOW forces them off even if the environment sets them."
@@ -1435,7 +1435,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "248d5195-713f-4edd-bd4b-d6bc59b62a58",
+                "id": "e8c0c4a1-34d1-438c-be8f-9bf3e32a135c",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('legacy flow', () => pm.expect(body.flow).to.eql('legacy'));",
@@ -1483,7 +1483,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -1529,7 +1529,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "4d654881-9f03-49b9-a2cf-5cf7caaa4971",
+                "id": "7038526a-6dd3-4dd1-92a4-0e13bc4be916",
                 "exec": [
                   "pm.test('charged', () =>",
                   "    pm.expect(pm.response.json().payment_state).to.eql('SUCCEEDED'));"
@@ -1570,7 +1570,7 @@
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
-                "id": "627183b5-2281-4dc4-aa1a-dfb21626e04c",
+                "id": "700222e7-1c2c-4eca-902c-34c612d8f755",
                 "exec": [
                   "// HMAC-SHA256 over the raw body, exactly the bytes Postman will send.",
                   "const CryptoJS = require('crypto-js');",
@@ -1585,7 +1585,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "875c8754-f72f-4a87-b46f-732207b478d7",
+                "id": "96e074f8-a42d-45d9-b2b5-9a38572170a1",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('accepted and applied', () => pm.response.to.have.status(200));",
@@ -1628,7 +1628,7 @@
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
-                "id": "627183b5-2281-4dc4-aa1a-dfb21626e04c",
+                "id": "700222e7-1c2c-4eca-902c-34c612d8f755",
                 "exec": [
                   "// HMAC-SHA256 over the raw body, exactly the bytes Postman will send.",
                   "const CryptoJS = require('crypto-js');",
@@ -1643,7 +1643,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "f0cb37e0-b196-47aa-acb8-c0cb123868ee",
+                "id": "65fa34cc-190f-43ff-847b-07171e586722",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('processed again, not deduplicated', () =>",
@@ -1676,7 +1676,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "11debd97-dcde-47f5-a7c3-ba3ccd1b8050",
+                "id": "5aed739b-fc39-46d5-b398-8f0aabcdd18d",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('the money went back twice', () =>",
@@ -1719,7 +1719,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -1765,7 +1765,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "92ec87a4-1f13-4aa8-9ac7-c5e3f3a37138",
+                "id": "41fc1eb3-6d8e-4f2c-9b49-5d40d557e02f",
                 "exec": [
                   "pm.test('charged immediately, as legacy does', () =>",
                   "    pm.expect(pm.response.json().payment_state).to.eql('SUCCEEDED'));"
@@ -1797,7 +1797,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "ce4a66ea-462b-469c-909c-925959dc2735",
+                "id": "a78ce7b4-34b7-4c49-a413-4bd69b121ce5",
                 "exec": [
                   "const body = pm.response.json();",
                   "const checks = Number(pm.environment.get('lateChecks') || 0);",
@@ -1850,7 +1850,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "c5365ce5-d856-463d-904f-53f78e3ee083",
+                "id": "2a21fc8d-a613-4082-96d2-1c1b22f9a2aa",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('firstVendorRef', body.vendor_ref);",
@@ -1893,7 +1893,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "e6d5c2fe-fa7d-4408-af1e-a783e6e65b43",
+                "id": "5899a0f9-efaf-43ed-9808-ce18c3f51fe7",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('queued a second time', () => pm.response.to.have.status(202));",
@@ -1936,7 +1936,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "9100a11d-b9e8-4110-95ce-aa046476f5d4",
+                "id": "39aeaf8b-2a68-4306-848f-3b6235333c32",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.environment.set('orderId', body.order_id);",
@@ -1982,7 +1982,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "bb05ace5-1454-457c-8380-9d0982ce3ea4",
+                "id": "e0fc8678-d2cc-4361-b968-84989b60caaa",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('200 SUCCEEDED', () => pm.response.to.have.status(200));",
@@ -2016,7 +2016,7 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "id": "cc03d0f5-d939-4fe4-a282-5eb24d403c46",
+                "id": "645834fe-6d9b-468b-a79a-617455e9f9b6",
                 "exec": [
                   "const body = pm.response.json();",
                   "pm.test('still NEW', () => pm.expect(body.status).to.eql('NEW'));",

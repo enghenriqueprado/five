@@ -122,6 +122,17 @@ def test_healthz_reports_which_flow_is_running() -> None:
         assert client.get("/healthz").json()["flow"] == "corrected"
 
 
+def test_liveness_is_served_on_both_paths() -> None:
+    """Google's frontend swallows /healthz on *.run.app, so /health is the
+    one to call there. Both must answer identically."""
+    with build_client() as client:
+        healthz = client.get("/healthz")
+        health = client.get("/health")
+
+    assert healthz.status_code == health.status_code == 200
+    assert healthz.json() == health.json()
+
+
 def test_legacy_daily_rollup_warns_about_the_unaccounted_orders(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

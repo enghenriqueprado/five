@@ -244,7 +244,7 @@ Other parts of the contract, implemented as specified:
 | `POST /internal/sweep` | Resolves every `SENT_TO_POS` order past its deadline. Idempotent. Every minute. |
 | `POST /internal/healthcheck` | Pings Kitchry, emits `POS_HEALTHCHECK`. Every minute. |
 | `POST /internal/rollup?day=` | Emits `DAILY_ROLLUP` per merchant. Daily. |
-| `GET /healthz` | Liveness, plus the current flow and flags. No secret. |
+| `GET /healthz` and `GET /health` | Liveness, plus the current flow and flags. No secret. Same handler on both paths — see the Cloud Run note below. |
 
 ### The fake POS — `/fake-kitchry`, in its own module, not part of the service
 
@@ -464,7 +464,7 @@ STORE=memory LEGACY_FLOW=true TEST_DELAY_SCALE=0.01 \
   .venv/bin/uvicorn app.main:app --port 8080
 ```
 
-Both folders that need a specific mode check `/healthz` first and fail loudly
+Both folders that need a specific mode check `/health` first and fail loudly
 if the service is in the wrong one.
 
 ---
@@ -537,6 +537,30 @@ rather than using the default compute one, and grant it:
 The Cloud Build service account additionally needs `roles/run.admin` and
 `roles/iam.serviceAccountUser` to deploy revisions, which the console grants
 when you set up the GitHub integration.
+
+When the build runs from a GitHub repository connected through Developer
+Connect, that same build service account also needs
+`roles/developerconnect.readTokenAccessor`. Without it the build fails at
+`FETCHSOURCE`, before Docker is ever invoked, with
+`Permission 'developerconnect.gitRepositoryLinks.fetchReadToken' denied` — and
+because the service is created with `gcr.io/cloudrun/placeholder` while the
+first build runs, the symptom is a healthy-looking service serving Google's
+sample page rather than an obvious failure.
+
+### Two things that surprise people on Cloud Run
+
+**`/healthz` does not reach the container on a `*.run.app` URL.** Google's
+frontend swallows that exact lowercase path and returns its own HTML 404. The
+giveaway is that `/Healthz` with a capital H returns the application's JSON
+404 quite happily. The liveness endpoint is therefore served on `/health` as
+well — call that one on run.app, or put a custom domain in front.
+
+**Set `max instances = 1` while demonstrating.** The fake Kitchry keeps its
+queue in process memory, so with several instances a status lookup can land on
+an instance that never saw the order, answer 404, and have the sweeper expire
+an order the POS actually accepted. The same applies twice over to
+`STORE=memory`. `min instances = 1` is also worth it: the sweeper runs every
+minute and a cold start each time is waste.
 
 ### Resources to create
 
