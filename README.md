@@ -634,6 +634,23 @@ These were genuinely ambiguous. Each took the simpler option.
 * **Payment processing is simulated.** There is no PSP integration and the
   service holds no card data. Swapping in a real processor means replacing four
   methods in [`app/services/payments.py`](app/services/payments.py).
+* **Order idempotency is read-then-write, and that is a race.**
+  `OrderService.create` queries for the key and then writes if it found
+  nothing, so two retries arriving within milliseconds of each other — which
+  is the normal shape of a retry, not an exotic one — can both read "not
+  found" and create two orders. It is correct at the volume this runs at and
+  wrong under real concurrency. The fix is not large and the pattern is
+  already in the codebase: `claim_event_id` makes the key the document id and
+  uses Firestore's `create()`, which fails if the document exists and is
+  therefore an atomic compare-and-set. Deliberately not done here, because
+  demonstrating the case does not need it.
+* **The display_id counter is a single document.** `counters/display_id` is
+  incremented in a transaction on every order, which serialises order creation
+  and runs into Firestore's roughly one-write-per-second-per-document ceiling.
+  This, not the idempotency lookup, is what would fall over first. Real
+  options are a sharded counter or giving up strictly sequential `ORD-####`
+  ids; both cost more than the case is worth, and `ORD-8842` appearing in the
+  data is the point.
 * **Order line items are not stored.** `kiosk_order` has `total_minor` and no
   line table, so lines are priced, sent to Kitchry and dropped. Same for
   currency: neither original table has a column for it, so GBP is a constant.
