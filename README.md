@@ -45,13 +45,23 @@ when the POS says it accepted. If the POS rejects or never answers, the
 authorisation is voided and the customer is not charged.
 
 ```
-POST /orders    -> CREATED
+POST /orders    -> CREATED             nothing is sent anywhere yet
 POST /payments  -> AUTHORISED (money held) -> SENT_TO_POS -> 202, deadline set
                    the kiosk polls; it is not told anything is confirmed
 order.accepted  -> ACCEPTED            -> capture
 order.rejected  -> REJECTED            -> void
 deadline passes -> EXPIRED_NO_RESPONSE -> void
 ```
+
+**Note where the POS send moves.** Under `LEGACY_FLOW` the order is forwarded
+to Kitchry during `POST /orders`, exactly as the contract has it today — the
+kitchen has the order before the card has been touched. That has two
+consequences the old flow never handled: an order abandoned at the payment
+screen is already on the pass, and Kitchry can reject an order while the
+customer is still paying, after which the payment goes through anyway on an
+order that is already `CANCELLED`, with nothing captured at rejection time to
+refund. The corrected flow will not put an order on the pass before the card
+is authorised, so the send happens in `POST /payments`.
 
 The sweeper runs every minute and resolves anything past its deadline. Before
 expiring an order it asks Kitchry once what it thinks — that single call is

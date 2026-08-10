@@ -21,6 +21,9 @@ class CreateOrderRequest(BaseModel):
     merchant_id: str
     currency: str = "GBP"
     lines: Annotated[list[OrderLineRequest], Field(min_length=1)]
+    # Demo control only, and only read by the legacy flow, which is the one
+    # that sends the order to Kitchry here rather than at payment time.
+    test_behaviour: str | None = None
 
 
 class CreateOrderResponse(BaseModel):

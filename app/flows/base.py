@@ -97,18 +97,40 @@ class Flow(ABC):
     def status_column(self, order: KioskOrder) -> str:
         return order_status_column(order.status, self.legacy)
 
-    async def _send_to_pos(self, order: KioskOrder, test_behaviour: str | None) -> KioskOrder:
-        """AUTHORISED order -> SENT_TO_POS. Raises PosSendFailed."""
+    async def dispatch_to_pos(self, order: KioskOrder, test_behaviour: str | None) -> KioskOrder:
+        """Actually send the order to Kitchry. Raises PosSendFailed.
+
+        Records the vendor_ref, the send timestamp and the pos_event row, but
+        does not touch the order status — the two flows send at different
+        moments and reach SENT_TO_POS by different routes.
+        """
         vendor_ref = await self.kitchry.send_order(order, test_behaviour)
         order.vendor_ref = vendor_ref
         order.sent_to_pos_at = now()
-        transition(order, OrderStatus.SENT_TO_POS)
         await self.store.save_order(order)
         await self.record_pos_event(
             order.display_id,
             PosEventType.QUEUED,
             {"vendor_ref": vendor_ref, "reason": None},
         )
+        return order
+
+    async def _send_to_pos(self, order: KioskOrder, test_behaviour: str | None) -> KioskOrder:
+        """AUTHORISED order -> SENT_TO_POS, sending as part of the payment."""
+        order = await self.dispatch_to_pos(order, test_behaviour)
+        transition(order, OrderStatus.SENT_TO_POS)
+        await self.store.save_order(order)
+        return order
+
+    async def on_order_created(
+        self, order: KioskOrder, test_behaviour: str | None
+    ) -> KioskOrder:
+        """Called at the end of POST /orders.
+
+        The corrected flow does nothing here: it will not put an order on the
+        pass before the card is authorised. Legacy sends it straight away,
+        which is what the contract does today.
+        """
         return order
 
     async def record_pos_event(

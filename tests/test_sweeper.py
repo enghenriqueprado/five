@@ -154,8 +154,8 @@ def test_sweep_never_touches_legacy_orders() -> None:
     """Legacy sets no deadline, so the sweeper cannot see its orders. That is
     the defect, kept faithful."""
     with build_client(legacy_flow=True, accept_deadline_seconds=0) as client:
-        order = create_order(client)
-        pay(client, order, "silent")
+        order = create_order(client, test_behaviour="silent")
+        pay(client, order)
 
         result = sweep(client).json()
         final = get_order(client, order["order_id"])

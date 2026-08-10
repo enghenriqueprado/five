@@ -93,8 +93,8 @@ def test_payment_record_keeps_the_original_columns_and_the_text_order_ref(
 
 def test_refund_record_keeps_the_original_columns() -> None:
     with build_client(legacy_flow=True) as client:
-        order = create_order(client)
-        pay(client, order, "silent")
+        order = create_order(client, test_behaviour="silent")
+        pay(client, order)
         post_webhook(
             client,
             webhook_payload(
@@ -137,8 +137,8 @@ def test_webhook_ingress_record_shape(client: TestClient) -> None:
 
 def test_legacy_records_use_the_original_status_vocabulary() -> None:
     with build_client(legacy_flow=True) as client:
-        order = create_order(client)
-        pay(client, order, "silent")
+        order = create_order(client, test_behaviour="silent")
+        pay(client, order)
         stored = client.app.state.ctx.store._orders[order["order_id"]]
         payment = next(iter(client.app.state.ctx.store._payments.values()))
 

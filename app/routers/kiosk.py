@@ -32,14 +32,29 @@ def ctx(request: Request) -> AppContext:
 
 @router.post("/orders", status_code=201, response_model=CreateOrderResponse)
 async def create_order(payload: CreateOrderRequest, request: Request) -> CreateOrderResponse:
-    """Create an order. Replaying an idempotency_key returns the original."""
+    """Create an order. Replaying an idempotency_key returns the original.
+
+    Under LEGACY_FLOW this is also where the order is forwarded to Kitchry,
+    which is what the contract does today: the kitchen has the order before
+    the card has been touched. If Kitchry cannot be reached after the two
+    retries, this call fails with a 502, as contract v2.4 specifies.
+    """
     context = ctx(request)
     try:
-        order, _replayed = await context.orders.create(payload)
+        order, replayed = await context.orders.create(payload)
     except UnknownSku as exc:
         raise HTTPException(status_code=400, detail=f"unknown sku: {exc.sku}") from exc
     except UnsupportedCurrency as exc:
         raise HTTPException(status_code=400, detail=f"unsupported currency: {exc}") from exc
+
+    if not replayed:
+        try:
+            order = await context.flow.on_order_created(order, payload.test_behaviour)
+        except PosSendFailed as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"could not send the order to the POS after {exc.attempts} attempts",
+            ) from exc
 
     return CreateOrderResponse(
         order_id=order.id,
@@ -62,11 +77,11 @@ async def take_payment(payload: PaymentRequest, request: Request) -> JSONRespons
     order = await context.store.get_order(payload.order_id)
     if order is None:
         raise HTTPException(status_code=404, detail="order not found")
-    if order.status is not OrderStatus.CREATED:
-        raise HTTPException(
-            status_code=409,
-            detail=f"order is {order.status}, payment can only be taken for a new order",
-        )
+    # Guard on the payment, not on the order status: under LEGACY_FLOW the
+    # order is already with the POS by now, and may even have been accepted
+    # before the customer reached the payment screen.
+    if await context.store.get_payment_for_order(order.id) is not None:
+        raise HTTPException(status_code=409, detail="this order has already been paid for")
 
     try:
         outcome = await context.flow.take_payment(

@@ -3,7 +3,10 @@
 This is the production behaviour the case is drawn from, kept runnable so the
 failure and the fix can be demonstrated side by side:
 
-* the card is charged as soon as Kitchry returns 202 queued;
+* the order goes to Kitchry during POST /orders, before the card is touched,
+  so an order abandoned at the payment screen may already be on the pass;
+* the card is charged as soon as the payment call runs, on the strength of
+  that earlier 202 queued;
 * POST /payments answers 200 SUCCEEDED with a collection number, so the kiosk
   prints a receipt and shows "order confirmed";
 * the status column takes NEW | ACCEPTED | CANCELLED and nothing else, so
@@ -39,14 +42,36 @@ class LegacyFlow(Flow):
     name = "legacy"
     legacy = True
 
+    async def on_order_created(
+        self, order: KioskOrder, test_behaviour: str | None
+    ) -> KioskOrder:
+        """The order goes to the kitchen at POST /orders, before any payment.
+
+        This is the contract as it stands: the kiosk creates the order, the
+        backend forwards it to Kitchry, Kitchry answers 202 queued, and the
+        kiosk gets its 201. The card has not been touched yet — so an order
+        abandoned at the payment screen may already be on the pass, and
+        Kitchry may accept it before the customer has paid a penny.
+
+        The order walks to SENT_TO_POS here so both flows share one state
+        machine. The status column reads NEW throughout — legacy has no word
+        for any of this — and no authorisation has actually happened; the
+        AUTHORISED hop is bookkeeping, and the honest reading of the state is
+        "with the POS, unpaid".
+        """
+        order = await self.dispatch_to_pos(order, test_behaviour)
+        transition(order, OrderStatus.AUTHORISED)
+        transition(order, OrderStatus.SENT_TO_POS)
+        await self.store.save_order(order)
+        return order
+
     async def take_payment(
         self, order: KioskOrder, amount_minor: int, test_behaviour: str | None
     ) -> PaymentOutcome:
+        # The order has been with the POS since POST /orders, and may already
+        # have been accepted or rejected. This call only moves money, and
+        # touches no order state — which is why it cannot notice either.
         payment = await self.payments.authorise(order, amount_minor)
-        transition(order, OrderStatus.AUTHORISED)
-        await self.store.save_order(order)
-
-        order = await self._send_to_pos(order, test_behaviour)
 
         # The defect: 202 queued is treated as good enough to charge, and the
         # payment result is what confirms the order to the customer.

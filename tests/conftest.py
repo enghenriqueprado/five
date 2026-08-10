@@ -82,18 +82,23 @@ def as_is_client() -> Iterator[TestClient]:
 
 
 def create_order(
-    client: TestClient, idempotency_key: str = "6f1c9a02-1", lines: list[dict] | None = None
+    client: TestClient,
+    idempotency_key: str = "6f1c9a02-1",
+    lines: list[dict] | None = None,
+    test_behaviour: str | None = None,
 ) -> dict:
-    response = client.post(
-        "/orders",
-        json={
-            "device_id": "kiosk-cmdn-01",
-            "idempotency_key": idempotency_key,
-            "merchant_id": "4f2a-camden",
-            "currency": "GBP",
-            "lines": lines or DEFAULT_LINES,
-        },
-    )
+    """`test_behaviour` only matters under LEGACY_FLOW, which sends the order
+    to Kitchry here rather than at payment time."""
+    body: dict[str, Any] = {
+        "device_id": "kiosk-cmdn-01",
+        "idempotency_key": idempotency_key,
+        "merchant_id": "4f2a-camden",
+        "currency": "GBP",
+        "lines": lines or DEFAULT_LINES,
+    }
+    if test_behaviour is not None:
+        body["test_behaviour"] = test_behaviour
+    response = client.post("/orders", json=body)
     assert response.status_code == 201, response.text
     return response.json()
 

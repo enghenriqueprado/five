@@ -140,8 +140,8 @@ def test_as_is_a_replayed_rejection_refunds_twice(
     """The exposure. Legacy captures at 202, so a rejection means a refund,
     and with no event id there is nothing to stop it happening twice."""
     with build_client(legacy_flow=True) as client:
-        order = create_order(client)
-        assert pay(client, order, "silent").status_code == 200  # legacy: charged already
+        order = create_order(client, test_behaviour="silent")
+        assert pay(client, order).status_code == 200  # legacy: charged already
         event = webhook_payload(
             order["display_id"], event="order.rejected", event_id=None, reason="ITEM_UNAVAILABLE"
         )
