@@ -12,6 +12,10 @@ Rules for the mirror itself:
 
 * it happens after the Firestore write;
 * it never blocks the request path (the insert runs on a background task);
+* on Cloud Run that background task only gets to run if the service is
+  deployed with CPU always allocated (`--no-cpu-throttling`); with the
+  default, CPU is cut the moment the response is sent and the insert is
+  silently descheduled;
 * any error is caught and logged, and the request carries on;
 * if BIGQUERY_ENABLED is false nothing is imported and nothing is called.
 """

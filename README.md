@@ -554,7 +554,20 @@ because the service is created with `gcr.io/cloudrun/placeholder` while the
 first build runs, the symptom is a healthy-looking service serving Google's
 sample page rather than an obvious failure.
 
-### Two things that surprise people on Cloud Run
+### Three things that surprise people on Cloud Run
+
+**The BigQuery mirror needs CPU always allocated.** Deploy with
+`--no-cpu-throttling` (or "CPU is always allocated" in the console). The
+mirror deliberately does not block the request path: it schedules the insert
+as a background task and returns. Cloud Run's default is to allocate CPU only
+while a request is being processed, so that task is descheduled the moment the
+response is sent and the insert never runs. Nothing errors, nothing is logged,
+and the tables stay empty — which is precisely the class of silent,
+unmonitored failure this whole service exists to talk about. Verified on this
+project: with throttling on, one order produced three of its eight expected
+rows, the survivors being the ones that caught a later request's CPU window.
+
+### Two more things that surprise people on Cloud Run
 
 **`/healthz` does not reach the container on a `*.run.app` URL.** Google's
 frontend swallows that exact lowercase path and returns its own HTML 404. The
